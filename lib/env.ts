@@ -1,0 +1,101 @@
+import { createEnv } from "@t3-oss/env-nextjs";
+import { z } from "zod";
+import { isE164PhoneNumber } from "../auth/phone-number";
+import { databaseUrlSchema } from "../db/env/utils";
+
+const localDevelopment =
+  process.env.NODE_ENV === "development" &&
+  process.env.VERCEL_ENV === undefined;
+
+function vercelDeploymentUrl() {
+  const hostname =
+    process.env.VERCEL_ENV === "production"
+      ? (process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL)
+      : (process.env.VERCEL_URL ?? process.env.VERCEL_PROJECT_PRODUCTION_URL);
+
+  return hostname ? `https://${hostname}` : undefined;
+}
+
+const requiredValue = z
+  .string()
+  .refine((value) => value.trim().length > 0, "Required");
+
+const betterAuthUrlSchema = requiredValue.refine(
+  (value) => URL.canParse(value),
+  "BETTER_AUTH_URL must be an absolute URL"
+);
+
+const secretEncryptionKeySchema = requiredValue.refine(
+  (value) => Buffer.from(value, "base64").length === 32,
+  "SECRET_ENCRYPTION_KEY must be a base64-encoded 32-byte key."
+);
+
+function requiredValueWithLocalDefault<T extends z.ZodType<string, string>>(
+  schema: T,
+  localDefault: z.util.NoUndefined<z.output<T>>
+) {
+  return localDevelopment ? schema.default(localDefault) : schema;
+}
+
+function requiredValueWithOptionalDefault<T extends z.ZodType<string, string>>(
+  schema: T,
+  defaultValue: z.util.NoUndefined<z.output<T>> | undefined
+) {
+  return defaultValue === undefined ? schema : schema.default(defaultValue);
+}
+
+export const env = createEnv({
+  server: {
+    // Required
+    DATABASE_URL: databaseUrlSchema,
+    KERNEL_API_KEY: requiredValue,
+
+    // Required with local defaults
+    BETTER_AUTH_SECRET: requiredValueWithLocalDefault(
+      requiredValue,
+      "openintuition-local-auth-development-secret"
+    ),
+    BETTER_AUTH_URL: requiredValueWithOptionalDefault(
+      betterAuthUrlSchema,
+      localDevelopment ? "http://localhost:3000" : vercelDeploymentUrl()
+    ),
+    SECRET_ENCRYPTION_KEY: requiredValueWithLocalDefault(
+      secretEncryptionKeySchema,
+      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    ),
+
+    // Optional
+    BLOB_READ_WRITE_TOKEN: requiredValue.optional(),
+    BLOB_STORE_ID: requiredValue.optional(),
+    GOOGLE_CONNECTOR_UID: requiredValue.default("google/open-intuition"),
+    LINQ_CONNECTOR: requiredValue.optional(),
+    LINQ_PHONE_NUMBER: requiredValue
+      .refine(
+        (value) => isE164PhoneNumber(value),
+        "LINQ_PHONE_NUMBER must use E.164 format"
+      )
+      .optional(),
+    NODE_ENV: z
+      .enum(["development", "production", "test"])
+      .default("production"),
+    VERCEL_ENV: z.enum(["production", "preview", "development"]).optional(),
+  },
+  experimental__runtimeEnv: {},
+  emptyStringAsUndefined: true,
+});
+
+if (
+  (env.LINQ_CONNECTOR === undefined) !==
+  (env.LINQ_PHONE_NUMBER === undefined)
+) {
+  throw new Error(
+    "LINQ_CONNECTOR and LINQ_PHONE_NUMBER must be configured together."
+  );
+}
+const authHostname = new URL(env.BETTER_AUTH_URL).hostname;
+
+export const localPhoneAuthBypassEnabled =
+  localDevelopment &&
+  (authHostname === "localhost" ||
+    authHostname === "127.0.0.1" ||
+    authHostname === "[::1]");
